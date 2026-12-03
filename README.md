@@ -87,6 +87,8 @@ view.getVisibleRows(0, screen);
 
 当前阶段目标与验收见 [E1 工程适应性](docs/engineering-adaptability.md)。
 
+文件系统适配可用 `-DWIDE_TREE_BUILD_FILESYSTEM=ON` 构建。安装 Qt 6.4 或更新版本的 Widgets 和 Test 开发组件后，`-DWIDE_TREE_BUILD_QT=ON` 可构建 Qt 适配和可运行的目录浏览器。真实目录验收及原生 Qt 对照见 [E1 验收记录](docs/e1-closeout.md)。
+
 ## 许可
 
 MIT

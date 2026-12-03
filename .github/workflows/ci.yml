@@ -61,7 +61,8 @@ jobs:
       - name: Build and test the CMake project
         run: |
           cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DWIDE_TREE_BUILD_BENCHMARKS=ON
+            -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DWIDE_TREE_BUILD_BENCHMARKS=ON \
+            -DWIDE_TREE_BUILD_FILESYSTEM=ON
           cmake --build build/cmake --config Release --parallel
           ctest --test-dir build/cmake -C Release --output-on-failure
       - name: Install and relocate the package
@@ -81,3 +82,19 @@ jobs:
             cmake --build "build/consumer-$mode" --config Release --parallel
             ctest --test-dir "build/consumer-$mode" -C Release --output-on-failure
           done
+
+  qt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt development libraries
+        run: sudo apt-get update && sudo apt-get install --yes qt6-base-dev
+      - name: Build and exercise the Qt filesystem integration
+        run: |
+          cmake -S . -B build/qt -DCMAKE_BUILD_TYPE=Release \
+            -DWIDE_TREE_BUILD_QT=ON -DWIDE_TREE_BUILD_BENCHMARKS=ON
+          cmake --build build/qt --parallel
+          ctest --test-dir build/qt --output-on-failure
+          python3 bench/end-to-end/make_fixture.py "$RUNNER_TEMP/wide-tree-fixture" 1000
+          QT_QPA_PLATFORM=offscreen build/qt/adapters/widetree_qt_bench "$RUNNER_TEMP/wide-tree-fixture" native
+          QT_QPA_PLATFORM=offscreen build/qt/adapters/widetree_qt_bench "$RUNNER_TEMP/wide-tree-fixture" wide
