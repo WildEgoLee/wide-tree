@@ -37,3 +37,47 @@ jobs:
           cl /nologo /std:c++20 /EHsc /W4 /WX /Iinclude
           src\builder.cpp src\view.cpp bench\bench_main.cpp
           /Fe:widetree_bench.exe
+
+  cmake:
+    name: CMake (${{ matrix.toolchain.name }}, shared=${{ matrix.shared }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shared: ["OFF", "ON"]
+        toolchain:
+          - {name: GCC, os: ubuntu-latest, cxx: g++}
+          - {name: Clang, os: ubuntu-latest, cxx: clang++}
+          - {name: MSVC, os: windows-latest, cxx: cl}
+    runs-on: ${{ matrix.toolchain.os }}
+    env:
+      CXX: ${{ matrix.toolchain.cxx }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Build and test the CMake project
+        run: |
+          cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DWIDE_TREE_BUILD_BENCHMARKS=ON
+          cmake --build build/cmake --config Release --parallel
+          ctest --test-dir build/cmake -C Release --output-on-failure
+      - name: Install and relocate the package
+        run: |
+          cmake --install build/cmake --config Release --prefix build/stage
+          mv build/stage build/relocated
+      - name: Build and run independent consumers
+        run: |
+          for mode in subdirectory fetch package; do
+            if [[ "$mode" == package ]]; then
+              integration_args=("-DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/build/relocated")
+            else
+              integration_args=("-DWIDE_TREE_SOURCE_DIR=$GITHUB_WORKSPACE" "-DBUILD_SHARED_LIBS=${{ matrix.shared }}")
+            fi
+            cmake -S tests/integration -B "build/consumer-$mode" \
+              -DCMAKE_BUILD_TYPE=Release "-DWIDE_TREE_CONSUMER_MODE=$mode" "${integration_args[@]}"
+            cmake --build "build/consumer-$mode" --config Release --parallel
+            ctest --test-dir "build/consumer-$mode" -C Release --output-on-failure
+          done

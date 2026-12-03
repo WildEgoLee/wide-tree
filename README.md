@@ -13,12 +13,47 @@
 
 ## 构建
 
+要求 C++20。使用 CMake 3.22 或更新版本构建，默认生成静态库。配置时添加 `-DBUILD_SHARED_LIBS=ON` 可生成动态库。
+
+```sh
+cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cmake --config Release
+ctest --test-dir build/cmake -C Release --output-on-failure
+cmake --install build/cmake --config Release --prefix build/install
+```
+
+### 在其他 CMake 工程中使用
+
+通过安装包引用时，把安装前缀加入消费工程的 `CMAKE_PREFIX_PATH`，再链接导出的目标。
+
+```cmake
+find_package(wide-tree 1.0 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE wide-tree::wide-tree)
+```
+
+源码集成也链接同一个目标。可以把源码放入项目并调用 `add_subdirectory(external/wide-tree)`，或者用 `FetchContent` 加载同一份源码。
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(wide-tree
+  SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/wide-tree"
+)
+FetchContent_MakeAvailable(wide-tree)
+target_link_libraries(my_app PRIVATE wide-tree::wide-tree)
+```
+
+也可通过 `GIT_REPOSITORY` 和 `GIT_TAG` 获取包含 CMake 文件的固定版本。使用动态库时，应用需能加载对应共享库。Windows 部署时可将安装目录 `bin` 中的 DLL 放到应用可执行文件旁。
+
+作为子项目时，`WIDE_TREE_BUILD_TESTS` 和 `WIDE_TREE_INSTALL` 默认关闭。独立构建时两者默认开启。`WIDE_TREE_BUILD_BENCHMARKS=ON` 可构建微基准。
+
+### Makefile
+
 ```sh
 make test
 make asan
 ```
 
-要求 C++20。`make test` 会跑验收：一百万个孩子、首屏、第 800000 行附近、展开带后代的节点、折叠父节点再展开并恢复、重复操作后段数稳定、旧 `RowRef` 被拒绝。
+`make test` 会跑验收：一百万个孩子、首屏、第 800000 行附近、展开带后代的节点、折叠父节点再展开并恢复、重复操作后段数稳定、旧 `RowRef` 被拒绝。
 
 `make bench` 只打印微基准，不作为正确性门禁。它在同一套三种形状上采样 N、可达展开记录 K 和段数 S，用来看位图拷贝、段重建和稀疏索引分别在哪一档变贵。实测和阈值见 [docs/bench-baseline.md](docs/bench-baseline.md)。
 
@@ -49,6 +84,8 @@ view.getVisibleRows(0, screen);
 变高行、DAG、同一个 `NodeId` 出现在多处、`O(1)` 的 `isVisible`、修改路径上的零分配、池化索引、带权段树。段数组是否换成树，看段数 `S` 和修改频率，不看节点是否过百万。
 
 契约细节见 [docs/v1-contract.md](docs/v1-contract.md)。
+
+当前阶段目标与验收见 [E1 工程适应性](docs/engineering-adaptability.md)。
 
 ## 许可
 
