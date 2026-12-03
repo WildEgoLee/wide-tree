@@ -172,26 +172,46 @@ bool TreeView::isVisible(NodeId id) const {
 }
 
 std::optional<RowIndex> TreeView::rowOf(NodeId id) const {
-  if (!isVisible(id)) {
+  if (!snap_ || !snap_->contains(id)) {
     return std::nullopt;
   }
-  NodeId segmentParent = kDisplayRoot;
-  std::uint32_t ordinal = 0;
-  if (!hideRoot_ && id == snap_->root()) {
-    segmentParent = kDisplayRoot;
-    ordinal = 0;
-  } else if (hideRoot_ && snap_->topology(id).parent == snap_->root()) {
-    segmentParent = kDisplayRoot;
-    ordinal = snap_->topology(id).rowInParent;
-  } else {
-    segmentParent = snap_->topology(id).parent;
-    ordinal = snap_->topology(id).rowInParent;
+  if (const auto location = findVisibleSegment(id)) {
+    return prefix_[location->index] + (location->ordinal - segments_[location->index].begin);
   }
-  for (std::size_t i = 0; i < segments_.size(); ++i) {
-    const Segment& segment = segments_[i];
-    if (segment.parent == segmentParent && ordinal >= segment.begin &&
-        ordinal < segment.end) {
-      return prefix_[i] + static_cast<RowIndex>(ordinal - segment.begin);
+  return std::nullopt;
+}
+
+std::optional<TreeView::SegmentLocation> TreeView::findVisibleSegment(NodeId id) const {
+  const NodeId root = snap_->root();
+  if (hideRoot_ && id == root) {
+    return std::nullopt;
+  }
+  const NodeTopology& topology = snap_->topology(id);
+  const NodeId segmentParent =
+      id == root || (hideRoot_ && topology.parent == root) ? kDisplayRoot : topology.parent;
+  const std::uint32_t ordinal = topology.rowInParent;
+  const auto matches = [segmentParent, ordinal](const Segment& segment) {
+    return segment.parent == segmentParent && ordinal >= segment.begin && ordinal < segment.end;
+  };
+  const auto first = segments_.begin();
+  const auto last = segments_.end();
+  if (segments_.size() <= 8) {
+    const auto found = std::find_if(first, last, matches);
+    if (found != last) {
+      return SegmentLocation{static_cast<std::size_t>(found - first), ordinal};
+    }
+    return std::nullopt;
+  }
+  // Visible rows are a subsequence of preorder. Check membership because the
+  // predecessor segment may skip hidden descendants inside its rank range.
+  const auto after = std::upper_bound(
+      first, last, snap_->preorder_[id], [this](std::uint32_t rank, const Segment& segment) {
+        return rank < snap_->preorder_[childAt(segment.parent, segment.begin)];
+      });
+  if (after != first) {
+    const auto found = after - 1;
+    if (matches(*found)) {
+      return SegmentLocation{static_cast<std::size_t>(found - first), ordinal};
     }
   }
   return std::nullopt;
@@ -352,10 +372,12 @@ ViewResult TreeView::reveal(NodeId id) {
   }
 
   const NodeId anchor = toExpand.back();
-  const std::optional<RowIndex> anchorRow = rowOf(anchor);
-  if (!anchorRow) {
+  const auto location = findVisibleSegment(anchor);
+  if (!location) {
     return errorResult(Status::InvalidNode, revision_, rowCount_);
   }
+  const auto [segIndex, ordinal] = *location;
+  const RowIndex anchorRow = prefix_[segIndex] + (ordinal - segments_[segIndex].begin);
 
   const std::uint64_t oldRevision = revision_;
   const RowCount oldCount = rowCount_;
@@ -372,17 +394,12 @@ ViewResult TreeView::reveal(NodeId id) {
   ExpandIndex index = mergeInserts(index_, inserts);
   // The anchor is the only toggled node already on screen. Inner ancestors are
   // expanded in this bits/index, so one subtree emission is the final shape.
-  std::size_t segIndex = 0;
-  std::uint32_t ordinal = 0;
-  if (!locate(*anchorRow, segIndex, ordinal)) {
-    return errorResult(Status::InvalidNode, oldRevision, oldCount);
-  }
   spliceExpand(anchor, segIndex, ordinal, bits, index);
   bits_ = std::move(bits);
   index_ = std::move(index);
   ++revision_;
   const RowCount inserted = rowCount_ - oldCount;
-  return finishSplice(oldRevision, oldCount, *anchorRow + 1, 0, inserted, *anchorRow);
+  return finishSplice(oldRevision, oldCount, anchorRow + 1, 0, inserted, anchorRow);
 }
 
 std::vector<SegmentInfo> TreeView::segments() const {
@@ -745,22 +762,24 @@ void TreeView::spliceCollapse(std::size_t segIndex) {
     rebuildPrefixFrom(0);
     return;
   }
-  const std::uint32_t depth = segments_[segIndex].depth;
-  std::size_t end = segIndex + 1;
+  Segment& cur = segments_[segIndex];
+  const std::uint32_t depth = cur.depth;
+  const std::size_t first = segIndex + 1;
+  std::size_t end = first;
   while (end < segments_.size() && segments_[end].depth > depth) {
     ++end;
   }
-  if (end > segIndex + 1) {
-    segments_.erase(segments_.begin() + static_cast<std::ptrdiff_t>(segIndex + 1),
-                    segments_.begin() + static_cast<std::ptrdiff_t>(end));
-  }
-  if (segIndex + 1 < segments_.size()) {
-    Segment& cur = segments_[segIndex];
-    const Segment& next = segments_[segIndex + 1];
-    if (cur.parent == next.parent && cur.depth == next.depth && cur.end == next.begin) {
+  if (end < segments_.size()) {
+    const Segment& next = segments_[end];
+    if (cur.parent == next.parent && depth == next.depth && cur.end == next.begin) {
+      // Erase the merged sibling with the descendants to move the suffix once.
       cur.end = next.end;
-      segments_.erase(segments_.begin() + static_cast<std::ptrdiff_t>(segIndex + 1));
+      ++end;
     }
+  }
+  if (first < end) {
+    segments_.erase(segments_.begin() + static_cast<std::ptrdiff_t>(first),
+                    segments_.begin() + static_cast<std::ptrdiff_t>(end));
   }
   rebuildPrefixFrom(segIndex);
 }
@@ -906,16 +925,21 @@ TreeView::ExpandIndex TreeView::mergeInserts(const ExpandIndex& index,
       parent = sorted[insertIndex].parent;
     }
 
+    const std::uint32_t begin = static_cast<std::uint32_t>(dst.ordinals.size());
     const std::uint32_t* oldOrds = nullptr;
     std::uint32_t oldCount = 0;
     std::uint32_t oldAt = 0;
     if (haveOld && src.parents[spanIndex].parent == parent) {
-      oldOrds = src.ordinals.data() + src.parents[spanIndex].begin;
-      oldCount = src.parents[spanIndex].count;
-      ++spanIndex;
+      const ParentSpan& old = src.parents[spanIndex++];
+      oldOrds = src.ordinals.data() + old.begin;
+      oldCount = old.count;
+      if (!haveNew || sorted[insertIndex].parent != parent) {
+        dst.ordinals.insert(dst.ordinals.end(), oldOrds, oldOrds + oldCount);
+        dst.parents.push_back(ParentSpan{parent, begin, oldCount});
+        continue;
+      }
     }
 
-    const std::uint32_t begin = static_cast<std::uint32_t>(dst.ordinals.size());
     while (oldAt < oldCount ||
            (insertIndex < sorted.size() && sorted[insertIndex].parent == parent)) {
       const bool takeOld =

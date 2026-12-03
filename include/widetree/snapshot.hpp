@@ -59,6 +59,7 @@ class TreeSnapshot {
   std::uint64_t residentBytes() const noexcept {
     return sizeof(TreeSnapshot) + topo_.size() * sizeof(NodeTopology) +
            info_.size() * sizeof(NodeInfo) + children_.size() * sizeof(NodeId) +
+           preorder_.size() * sizeof(std::uint32_t) +
            labels_.size();
   }
 
@@ -69,6 +70,7 @@ class TreeSnapshot {
 
  private:
   friend class TreeBuilder;
+  friend class TreeView;
   TreeSnapshot() = default;
 
   std::uint64_t id_ = 0;
@@ -76,6 +78,7 @@ class TreeSnapshot {
   std::vector<NodeTopology> topo_;
   std::vector<NodeInfo> info_;
   std::vector<NodeId> children_;
+  std::vector<std::uint32_t> preorder_;
   std::string labels_;
 };
 

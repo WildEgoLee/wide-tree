@@ -22,7 +22,7 @@ struct ViewConfig {
 //   * segment array    — the rows that are actually visible
 //
 // isExpanded(id) is the preference. It does not mean id's children are on
-// screen. isVisible(id) answers that, and v1 may scan segments (not O(1)).
+// screen. isVisible(id) answers that by walking ancestors.
 //
 // There is no expand(NodeId). Hidden nodes are reached with reveal(), which
 // opens ancestors only and does not expand the target itself.
@@ -39,7 +39,6 @@ class TreeView {
 
   // Preference, not current visibility of the children.
   bool isExpanded(NodeId id) const noexcept;
-  // v1 walks ancestors and may scan segments. Not an O(1) promise.
   bool isVisible(NodeId id) const;
   std::optional<RowIndex> rowOf(NodeId id) const;
 
@@ -65,6 +64,11 @@ class TreeView {
     std::uint32_t begin = 0;
     std::uint32_t end = 0;
     std::uint32_t depth = 0;
+  };
+
+  struct SegmentLocation {
+    std::size_t index;
+    std::uint32_t ordinal;
   };
 
   struct ExpandBitmap {
@@ -133,6 +137,7 @@ class TreeView {
 
   Status checkRef(RowRef ref, NodeId& outId) const;
   NodeId childAt(NodeId segmentParent, std::uint32_t ordinal) const;
+  std::optional<SegmentLocation> findVisibleSegment(NodeId id) const;
   bool locate(RowIndex row, std::size_t& segmentIndex, std::uint32_t& ordinal) const;
   void project(const ExpandBitmap& bits, const ExpandIndex& index,
                std::vector<Segment>& out) const;

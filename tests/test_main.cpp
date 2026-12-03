@@ -118,6 +118,7 @@ void expectRows(const TreeView& view, const TreeSnapshot& snap, int line) {
     failEq(line, "visible row fill", n, want.size());
     return;
   }
+  std::vector<bool> visible(snap.nodeCount(), false);
   for (std::size_t i = 0; i < want.size(); ++i) {
     if (got[i].id != want[i] || got[i].row != i) {
       std::fprintf(stderr, "FAIL %d: row %zu id %u != %u\n", line, i, got[i].id, want[i]);
@@ -131,6 +132,13 @@ void expectRows(const TreeView& view, const TreeSnapshot& snap, int line) {
     const auto located = view.rowOf(want[i]);
     if (!located || *located != i) {
       fail(line, "rowOf");
+      return;
+    }
+    visible[want[i]] = true;
+  }
+  for (NodeId id = 0; id < snap.nodeCount(); ++id) {
+    if (!visible[id] && view.rowOf(id).has_value()) {
+      fail(line, "rowOf found a hidden node");
       return;
     }
   }

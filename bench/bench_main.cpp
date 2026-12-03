@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
+#include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -496,24 +499,26 @@ struct RevealCase {
   std::uint32_t splits = 0;
   std::uint32_t chain = 0;
   std::uint32_t sBefore = 0;
+  double buildUs = 0;
 };
 
-RevealCase makeRevealHost(std::uint32_t fanout, std::uint32_t splits, std::uint32_t chain) {
+RevealCase makeRevealHost(std::uint32_t fanout, std::uint32_t splits, std::uint32_t chain,
+                          std::span<const std::uint32_t> targets) {
   if (fanout / splits < 1 || chain < 1) {
     fail("reveal shape");
   }
+  const auto started = Clock::now();
   const std::uint32_t base = fanout + 1u + splits;
-  const std::uint32_t nodes = base + 3u * chain;
+  const std::uint32_t nodes = base + static_cast<std::uint32_t>(targets.size()) * chain;
   widetree::TreeBuilder builder(nodes);
   builder.setRoot(0);
   builder.addChildRange(0, 1, fanout);
   const std::uint32_t step = fanout / splits;
-  const std::uint32_t posIndex[3] = {0u, splits / 2u, splits - 1u};
   for (std::uint32_t i = 0; i < splits; ++i) {
     builder.addEdge(1u + i * step, fanout + 1u + i);
   }
-  for (int pos = 0; pos < 3; ++pos) {
-    widetree::NodeId parent = fanout + 1u + posIndex[pos];
+  for (std::uint32_t pos = 0; pos < targets.size(); ++pos) {
+    widetree::NodeId parent = fanout + 1u + targets[pos];
     for (std::uint32_t d = 0; d < chain; ++d) {
       const widetree::NodeId child = base + static_cast<std::uint32_t>(pos) * chain + d;
       builder.addEdge(parent, child);
@@ -522,6 +527,7 @@ RevealCase makeRevealHost(std::uint32_t fanout, std::uint32_t splits, std::uint3
   }
   RevealCase host;
   host.snapshot = mustBuild(builder);
+  host.buildUs = usSince(started);
   host.fanout = fanout;
   host.splits = splits;
   host.chain = chain;
@@ -533,8 +539,9 @@ RevealCase makeRevealHost(std::uint32_t fanout, std::uint32_t splits, std::uint3
   }
   for (std::uint32_t i = 0; i < splits; ++i) {
     const widetree::NodeId parent = 1u + i * step;
-    const auto row = host.view.rowOf(parent);
-    if (!row || host.view.expandAt(*host.view.rowRef(*row)).status != widetree::Status::Ok) {
+    // Each preceding split has inserted one leaf before this direct child.
+    const auto ref = host.view.rowRef(static_cast<widetree::RowIndex>(parent) + i);
+    if (!ref || ref->node != parent || host.view.expandAt(*ref).status != widetree::Status::Ok) {
       fail("reveal expand split");
     }
   }
@@ -655,7 +662,8 @@ RevealUs measureReveal(RevealCase& host, int pos, std::uint32_t depth, int trial
 
 void runReveal(std::uint32_t fanout, std::uint32_t splits) {
   constexpr std::uint32_t kChain = 512;
-  RevealCase host = makeRevealHost(fanout, splits, kChain);
+  const std::uint32_t targets[] = {0u, splits / 2u, splits - 1u};
+  RevealCase host = makeRevealHost(fanout, splits, kChain, targets);
   const std::uint32_t depths[] = {1u, 8u, 64u, 512u};
   const char* positions[] = {"head", "mid", "tail"};
   for (std::uint32_t depth : depths) {
@@ -671,9 +679,65 @@ void runReveal(std::uint32_t fanout, std::uint32_t splits) {
   }
 }
 
+void runRevealLocality(std::uint32_t fanout, std::uint32_t splits) {
+  std::vector<std::uint32_t> targets(splits);
+  std::iota(targets.begin(), targets.end(), 0u);
+  RevealCase host = makeRevealHost(fanout, splits, 1, targets);
+  auto& view = host.view;
+  const auto savedRows = view.rowCount();
+  constexpr std::uint32_t kRequests = 4096;
+  constexpr std::uint32_t kNeighbors = 16;
+  std::printf("# locality N=%u S=%u snapshot_bytes=%llu build_us=%.1f\n",
+              host.snapshot->nodeCount(), host.sBefore,
+              static_cast<unsigned long long>(host.snapshot->residentBytes()), host.buildUs);
+
+  for (const bool nearby : {true, false}) {
+    std::vector<double> samples;
+    samples.reserve(kRequests);
+    std::uint32_t seed = 0xDEADBEEFu;
+    std::uint32_t pos = 0;
+    for (std::uint32_t i = 0; i < kRequests; ++i) {
+      if (!nearby || i % kNeighbors == 0) {
+        seed = seed * 1664525u + 1013904223u;
+        pos = static_cast<std::uint32_t>((static_cast<std::uint64_t>(seed) * splits) >> 32);
+      } else {
+        pos = (pos + 1) % splits;
+      }
+      const widetree::NodeId target = fanout + 1u + splits + pos;
+      const auto started = Clock::now();
+      const auto opened = view.reveal(target);
+      samples.push_back(usSince(started));
+      const auto& splice = opened.change.splice;
+      if (opened.status != widetree::Status::Ok || splice.first == 0 || splice.inserted != 1) {
+        fail("locality reveal splice");
+      }
+      const auto child = view.rowRef(splice.first);
+      const auto anchor = view.rowRef(splice.first - 1);
+      if (!child || child->node != target || !anchor || anchor->node != fanout + 1u + pos ||
+          view.collapseAt(*anchor).status != widetree::Status::Ok ||
+          view.rowCount() != savedRows) {
+        fail("locality reveal did not restore");
+      }
+    }
+    if (view.memory().segmentCount != host.sBefore || view.checkInvariants() != nullptr) {
+      fail("locality projection");
+    }
+    std::sort(samples.begin(), samples.end());
+    std::printf("reveal-locality\t%s\t%u\t%u\t%.3f\t%.3f\n", nearby ? "nearby" : "random",
+                host.sBefore, kRequests, samples[kRequests / 2], samples[kRequests * 95 / 100]);
+    std::fflush(stdout);
+  }
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--reveal-locality") {
+    std::puts("# shape\taccess\tS\trequests\tp50_us\tp95_us");
+    runRevealLocality(100000u, 16000u);
+    runRevealLocality(128000u, 64000u);
+    return 0;
+  }
   printHeader();
   // N changes, K=1, S=2. Target is the middle child.
   const std::uint32_t wideFanout[] = {10000, 50000, 100000, 250000, 500000, 1000000, 2000000, 4000000};

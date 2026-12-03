@@ -231,26 +231,29 @@ BuildResult TreeBuilder::build() {
     }
   }
 
-  // Reachability is defined by the child arrays, starting at the root.
-  std::vector<std::uint8_t> seen(nodeCount_, 0);
+  // Number nodes in display order while checking reachability.
+  std::vector<std::uint32_t> preorder(nodeCount_, kInvalidNode);
   std::vector<NodeId> walk;
   walk.reserve(64);
   walk.push_back(root_);
-  seen[root_] = 1;
   std::uint32_t visited = 0;
   while (!walk.empty()) {
     const NodeId id = walk.back();
     walk.pop_back();
-    ++visited;
+    if (preorder[id] != kInvalidNode) {
+      fail("cycle", "child walk revisited a node");
+      result.error = error_;
+      return result;
+    }
+    preorder[id] = visited++;
     const NodeTopology& t = topo[id];
-    for (std::uint32_t i = 0; i < t.childCount; ++i) {
-      const NodeId child = children[t.childBegin + i];
-      if (child >= nodeCount_ || seen[child]) {
+    for (std::uint32_t i = t.childCount; i > 0; --i) {
+      const NodeId child = children[t.childBegin + i - 1];
+      if (child >= nodeCount_) {
         fail("cycle", "child walk revisited a node");
         result.error = error_;
         return result;
       }
-      seen[child] = 1;
       walk.push_back(child);
     }
   }
@@ -276,6 +279,7 @@ BuildResult TreeBuilder::build() {
   snapshot->topo_ = std::move(topo);
   snapshot->info_ = std::move(info_);
   snapshot->children_ = std::move(children);
+  snapshot->preorder_ = std::move(preorder);
   snapshot->labels_ = std::move(labels_);
   failed_ = true;
   error_ = BuildError{"already_built", "build() publishes a snapshot once"};
