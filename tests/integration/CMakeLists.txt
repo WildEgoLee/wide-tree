@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 project(wide_tree_consumer LANGUAGES CXX)
 
+if(DEFINED WIDE_TREE_SOURCE_DIR)
+  # FetchContent can write SOURCE_DIR into a generated CMake script.
+  file(TO_CMAKE_PATH "${WIDE_TREE_SOURCE_DIR}" WIDE_TREE_SOURCE_DIR)
+endif()
+
 if(WIDE_TREE_CONSUMER_MODE STREQUAL "subdirectory")
   add_subdirectory("${WIDE_TREE_SOURCE_DIR}" wide-tree)
 elseif(WIDE_TREE_CONSUMER_MODE STREQUAL "fetch")
