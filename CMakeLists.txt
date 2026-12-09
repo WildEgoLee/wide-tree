@@ -4,6 +4,7 @@ project(wide-tree VERSION 1.0.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 
 option(WIDE_TREE_BUILD_TESTS "Build the wide-tree acceptance tests" ${PROJECT_IS_TOP_LEVEL})
+option(WIDE_TREE_BUILD_ALGORITHMS "Expose optional collected algorithm targets" OFF)
 option(WIDE_TREE_BUILD_BENCHMARKS "Build the wide-tree microbenchmark" OFF)
 option(WIDE_TREE_BUILD_FILESYSTEM "Build the filesystem adapter" OFF)
 option(WIDE_TREE_BUILD_QT "Build the Qt adapter and filesystem browser" OFF)
@@ -29,6 +30,10 @@ endif()
 if(WIDE_TREE_BUILD_BENCHMARKS)
   add_executable(widetree_bench bench/bench_main.cpp)
   target_link_libraries(widetree_bench PRIVATE wide-tree::wide-tree)
+endif()
+
+if(WIDE_TREE_BUILD_ALGORITHMS)
+  add_subdirectory(algorithms)
 endif()
 
 if(WIDE_TREE_BUILD_FILESYSTEM OR WIDE_TREE_BUILD_QT)
